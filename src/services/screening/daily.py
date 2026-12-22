@@ -6,10 +6,10 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta, timezone
+import contextvars
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
-import os
 from pathlib import Path
 import threading
 import time
@@ -18,13 +18,29 @@ from typing import Callable
 import pandas as pd
 import requests
 
+from data_provider.baostock_fetcher import (
+    BAOSTOCK_SESSION_LOCK,
+    acquire_baostock_session_lock,
+    baostock_socket_io_guard,
+    check_baostock_pagination_complete,
+)
+from src.core.stock_execution_context import raise_if_stock_cancelled
+from src.services.screening.config import get_screening_env_value
+from src.services.screening.source_guard import (
+    SourceCallTimeout,
+    call_with_timeout,
+    get_current_source_call_cancel_event,
+    get_current_source_call_deadline,
+    parse_source_timeout_seconds,
+    register_source_call_cancel_callback,
+)
 from data_provider.tushare_fetcher import (
     TUSHARE_PERMISSION_COOLDOWN_SECONDS,
     _build_tushare_token_scope,
     is_tushare_permission_error,
 )
+from src.utils.rsi import wilder_rsi
 from src.core.trading_calendar import MarketPhase, build_market_phase_context, get_market_for_stock, is_market_open
-from src.services.screening.source_guard import call_with_timeout, parse_source_timeout_seconds
 
 _DAILY_FEATURE_DEFAULTS = {
     "daily_data_points": pd.NA,
@@ -59,8 +75,7 @@ _SOURCE_HEALTH_FAILURE_THRESHOLD = 3
 _SOURCE_HEALTH_COOLDOWN_SECONDS = 5 * 60
 _DAILY_CALL_TIMEOUT_SECONDS = 20.0
 _DEFAULT_TUSHARE_HTTP_URL = "http://api.waditu.com"
-_BAOSTOCK_LOCK = threading.Lock()
-_BAOSTOCK_OUTAGE_ERROR: str | None = None
+_BAOSTOCK_LOCK = BAOSTOCK_SESSION_LOCK
 _SOURCE_HEALTH: dict[str, dict[str, object]] = {}
 _SOURCE_HEALTH_LOCK = threading.Lock()
 
@@ -76,6 +91,7 @@ def enrich_daily_features(
     cache_ttl_seconds: float | None = None,
     max_workers: int | None = None,
     history_fetcher: Callable[..., pd.DataFrame] | None = None,
+    max_bar_date: date | None = None,
 ) -> pd.DataFrame:
     """Attach daily technical features to the first ``max_rows`` candidates.
 
@@ -115,6 +131,8 @@ def enrich_daily_features(
                 cache_dir=cache_dir,
                 cache_ttl_seconds=cache_ttl_seconds,
             )
+            if max_bar_date is not None:
+                hist = _truncate_daily_history_to_date(hist, max_bar_date=max_bar_date)
             if daily_history_is_stale(hist, code=code):
                 hist = hist.copy()
                 hist.attrs["daily_stale"] = True
@@ -138,7 +156,11 @@ def enrich_daily_features(
     else:
         worker_limit = min(_normalize_max_workers(max_workers), len(fetch_requests))
         with ThreadPoolExecutor(max_workers=worker_limit) as executor:
-            fetched_rows = list(executor.map(fetch_one, fetch_requests))
+            futures = [
+                executor.submit(contextvars.copy_context().run, fetch_one, request)
+                for request in fetch_requests
+            ]
+            fetched_rows = [future.result() for future in futures]
 
     for idx, features, error, metadata in fetched_rows:
         for flag in str(metadata.get("daily_quality_flags") or "").split(";"):
@@ -347,16 +369,32 @@ def fetch_daily_history(
     raise error
 
 
+def _truncate_daily_history_to_date(
+    hist: pd.DataFrame,
+    *,
+    max_bar_date: date,
+) -> pd.DataFrame:
+    """Return a copy of ``hist`` keeping only bars on or before ``max_bar_date``."""
+    if hist is None or hist.empty:
+        return hist
+    date_col = "date" if "date" in hist.columns else ("日期" if "日期" in hist.columns else None)
+    if date_col is not None:
+        raw_dates = pd.to_datetime(hist[date_col], errors="coerce")
+        keep = raw_dates.notna() & (raw_dates.dt.date <= max_bar_date)
+        trimmed = hist.loc[keep].copy()
+    elif isinstance(hist.index, pd.DatetimeIndex):
+        keep = hist.index.notna() & (hist.index.date <= max_bar_date)
+        trimmed = hist.loc[keep].copy()
+    else:
+        return hist
+    trimmed.attrs = dict(hist.attrs)
+    return trimmed
+
+
 def _normalize_daily_code(value: object) -> str:
-    text = "" if value is None else str(value).strip()
-    if not text or text.lower() in {"nan", "none", "<na>"}:
-        return ""
-    if text.endswith(".0") and text[:-2].isdigit():
-        text = text[:-2]
-    if text.isdigit():
-        return text.zfill(6)[-6:]
-    digits = "".join(ch for ch in text if ch.isdigit())
-    return digits.zfill(6)[-6:] if digits else text
+    from src.services.screening.normalize import normalize_code
+
+    return normalize_code(value, allow_ticker=True)
 
 
 def _normalize_daily_source(source: str | None) -> str:
@@ -388,8 +426,8 @@ def _daily_call_timeout_seconds() -> float | None:
 
 def _current_tushare_scope() -> tuple[str, str] | None:
     http_url = (
-        os.getenv("TUSHARE_API_URL", "").strip()
-        or os.getenv("TUSHARE_HTTP_URL", "").strip()
+        get_screening_env_value("TUSHARE_API_URL").strip()
+        or get_screening_env_value("TUSHARE_HTTP_URL").strip()
         or _DEFAULT_TUSHARE_HTTP_URL
     )
     return _build_tushare_token_scope(_tushare_token(), http_url)
@@ -832,7 +870,7 @@ def _fetch_daily_tushare(code: str, *, lookback_days: int) -> pd.DataFrame:
 
     start_date = (datetime.now() - timedelta(days=max(lookback_days * 2, 90))).strftime("%Y%m%d")
     end_date = datetime.now().strftime("%Y%m%d")
-    adj = _normalize_tushare_adj(os.getenv("TUSHARE_DAILY_ADJ", "qfq"))
+    adj = _normalize_tushare_adj(get_screening_env_value("TUSHARE_DAILY_ADJ", "qfq"))
     ts_code = _to_tushare_code(code)
     df = pro.daily(
         ts_code=ts_code,
@@ -858,8 +896,8 @@ def _fetch_daily_tushare(code: str, *, lookback_days: int) -> pd.DataFrame:
 
 def _tushare_token() -> str:
     return (
-        os.getenv("TUSHARE_TOKEN", "").strip()
-        or os.getenv("TUSHARE_API_TOKEN", "").strip()
+        get_screening_env_value("TUSHARE_TOKEN").strip()
+        or get_screening_env_value("TUSHARE_API_TOKEN").strip()
     )
 
 
@@ -874,8 +912,8 @@ def _configure_tushare_client(pro: object, *, token: str) -> None:
         pass
 
     http_url = (
-        os.getenv("TUSHARE_API_URL", "").strip()
-        or os.getenv("TUSHARE_HTTP_URL", "").strip()
+        get_screening_env_value("TUSHARE_API_URL").strip()
+        or get_screening_env_value("TUSHARE_HTTP_URL").strip()
         or _DEFAULT_TUSHARE_HTTP_URL
     )
     try:
@@ -950,46 +988,88 @@ def _fetch_daily_baostock(code: str, *, lookback_days: int) -> pd.DataFrame:
     except ImportError as exc:
         raise RuntimeError("baostock not installed; pip install baostock") from exc
 
-    global _BAOSTOCK_OUTAGE_ERROR
-    if _BAOSTOCK_OUTAGE_ERROR is not None:
-        raise RuntimeError(_BAOSTOCK_OUTAGE_ERROR)
+    cancel_event = get_current_source_call_cancel_event()
+    call_deadline = get_current_source_call_deadline()
 
+    def _cancel_exc() -> SourceCallTimeout:
+        return SourceCallTimeout("daily source baostock cancelled after timeout")
+
+    def _raise_if_cancelled() -> None:
+        if cancel_event is not None and cancel_event.is_set():
+            raise _cancel_exc()
+        if call_deadline is not None and time.monotonic() >= call_deadline:
+            raise _cancel_exc()
+        raise_if_stock_cancelled()
+
+    _raise_if_cancelled()
     bs_code = _to_baostock_code(code)
     start_date = (datetime.now() - timedelta(days=max(lookback_days * 2, 90))).strftime("%Y-%m-%d")
     end_date = datetime.now().strftime("%Y-%m-%d")
 
-    with _BAOSTOCK_LOCK:
-        if _BAOSTOCK_OUTAGE_ERROR is not None:
-            raise RuntimeError(_BAOSTOCK_OUTAGE_ERROR)
-
-        login_result = bs.login()
-        try:
-            login_error_code = str(getattr(login_result, "error_code", "0"))
-            if login_error_code not in {"", "0"}:
-                login_error_msg = getattr(login_result, "error_msg", "")
-                raise RuntimeError(f"baostock login error {login_error_code}: {login_error_msg}")
-
-            rs = bs.query_history_k_data_plus(
-                bs_code,
-                "date,open,high,low,close,volume,amount",
-                start_date=start_date,
-                end_date=end_date,
-                frequency="d",
-                adjustflag="2",
-            )
-            if rs.error_code != "0":
-                message = f"baostock error {rs.error_code}: {rs.error_msg}"
-                if _is_baostock_network_outage(rs.error_code, rs.error_msg):
-                    _BAOSTOCK_OUTAGE_ERROR = message
-                raise RuntimeError(message)
-            rows = []
-            while rs.next():
-                rows.append(rs.get_row_data())
-        finally:
+    lock_timeout = (
+        max(0.0, call_deadline - time.monotonic())
+        if call_deadline is not None
+        else None
+    )
+    with acquire_baostock_session_lock(
+        lock=_BAOSTOCK_LOCK,
+        timeout_seconds=lock_timeout,
+        cancel_event=cancel_event,
+        cancel_exc_factory=_cancel_exc,
+        timeout_exc_factory=SourceCallTimeout if call_deadline is not None else None,
+    ):
+        with baostock_socket_io_guard(
+            deadline=call_deadline,
+            cancel_event=cancel_event,
+            register_cancel_callback=register_source_call_cancel_callback,
+        ) as io_guard:
+            _raise_if_cancelled()
+            logged_in = False
             try:
-                bs.logout()
-            except Exception:
-                pass
+                login_result = bs.login()
+                login_error_code = str(getattr(login_result, "error_code", "0") or "").strip()
+                if login_error_code not in {"", "0"}:
+                    _raise_if_cancelled()
+                    login_error_msg = getattr(login_result, "error_msg", "")
+                    raise RuntimeError(f"baostock login error {login_error_code}: {login_error_msg}")
+                logged_in = True
+                _raise_if_cancelled()
+
+                rs = bs.query_history_k_data_plus(
+                    bs_code,
+                    "date,open,high,low,close,volume,amount",
+                    start_date=start_date,
+                    end_date=end_date,
+                    frequency="d",
+                    adjustflag="2",
+                )
+                _raise_if_cancelled()
+                initial_error_code = str(getattr(rs, "error_code", "0") or "").strip()
+                if initial_error_code != "0":
+                    raise RuntimeError(
+                        f"baostock error {initial_error_code}: {getattr(rs, 'error_msg', '')}"
+                    )
+                rows = []
+                while True:
+                    _raise_if_cancelled()
+                    if not rs.next():
+                        break
+                    rows.append(rs.get_row_data())
+
+                _raise_if_cancelled()
+                check_baostock_pagination_complete(
+                    rs,
+                    transient_exc_type=RuntimeError,
+                    fatal_exc_type=RuntimeError,
+                    io_error=io_guard.io_error,
+                )
+            finally:
+                if logged_in:
+                    io_guard.enter_logout()
+                    try:
+                        bs.logout()
+                    except Exception:
+                        pass
 
     if not rows:
         raise RuntimeError(f"baostock daily history empty for {code}")
@@ -1021,12 +1101,6 @@ def _to_tencent_code(code: str) -> str:
     if raw.startswith(("6", "9", "5")):
         return f"sh{raw}"
     return f"sz{raw}"
-
-
-def _is_baostock_network_outage(error_code: object, error_msg: object) -> bool:
-    code = str(error_code)
-    message = str(error_msg)
-    return code in {"10002007"} or "网络" in message or "接收" in message
 
 
 def compute_daily_features(hist: pd.DataFrame) -> dict[str, object]:
@@ -1334,12 +1408,11 @@ def _compute_macd_status(close: pd.Series) -> str:
 def _compute_rsi(close: pd.Series, period: int = 14) -> float | None:
     if len(close) <= period:
         return None
-    delta = close.diff()
-    gain = delta.clip(lower=0).rolling(period).mean()
-    loss = (-delta.clip(upper=0)).rolling(period).mean()
-    rs = gain / loss.replace(0, pd.NA)
-    rsi = 100 - (100 / (1 + rs))
-    value = rsi.iloc[-1]
+    # 使用 Wilder 平滑（与 TA-Lib 一致），与 stock_analyzer / alert_indicators 的 RSI 口径保持一致。
+    close = close.astype(float)
+    if not close.diff().iloc[1:].ne(0).any():
+        return None
+    value = wilder_rsi(close, period).iloc[-1]
     if pd.isna(value):
         return None
     return float(value)

@@ -5,11 +5,121 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
-> For user-friendly release highlights, see the [GitHub Releases](https://github.com/ZhuLinsen/daily_stock_analysis/releases) page.
+> Release notes are generated from merged PRs and archived here by version. For the published notes, see [GitHub Releases](https://github.com/ZhuLinsen/daily_stock_analysis/releases).
 
 ## [Unreleased]
 
 <!-- 新条目格式：- [类型] 描述（类型取值：新功能/改进/修复/文档/测试/chore）-->
+
+## [3.37.0] - 2026-12-20
+
+### 发布亮点
+
+- 美股选股覆盖 11 个行业，按 6 项因子评分，每个行业最多入选两只，页面展示候选股的入选依据。
+- 标准个股分析可参考近 30 天内同一股票最近 3 次报告的评分、动作和关键价位，方便对照前后判断。
+- 个股报告展示最近两个已收盘交易日确认的 K 线形态。可选的跨资产分析补充铜、黄金、白银和 WTI 原油期货行情。
+- A 股复盘新增腾讯市场统计备用源。已有收盘情绪快照可按需生成 AI 解读，保留原始评分。
+- 修复平盘被计入下跌、量比失真和 ETF 异常跳价等问题，区分资金流数据缺失和市场不支持的情况。
+- 持仓页记住上次选择的账户和成本口径，切换账本时重新核验。首页默认展示全部历史报告，支持按日期筛选。
+
+### 分析、选股与模型
+
+- 美股选股显示行业、因子权重、样本覆盖和数据日期。大候选池改用精简的排序结果，减少模型输出被截断的情况（#2830、#2810）。
+- 标准分析读取本地已保存的结构化历史，排除本次查询和旧报告自由文本。Agent 模式单独处理工具数据质量和重试次数（#2857、#2833）。
+- K 线形态在网页、邮件及分享图中列出名称、方向与日期，排除盘中未完成的日线。旧报告没有相关数据时隐藏该区块（#2832）。
+- 开启 `CROSS_ASSET_CONTEXT_ENABLED` 后，可在剩余取数时间内补充四种商品期货的合约行情，按交易时点过滤数据。商品行情不参与风险偏好评分（#2831）。
+- 设置 `MARKET_SENTIMENT_NARRATIVE_ENABLED=true` 后，可通过 `POST /api/v1/market-sentiment/narratives` 为已有 A 股收盘情绪快照生成解读、次日观察和风险提示。默认关闭，需手动调用（#2743）。
+- 原生模型接口与设置预设适配新模型。只读 MCP 支持一次解析最多 20 个股票代码或名称，并可按资源读取内置策略，保留单条查询用法（#2834、#2753、#2877）。
+
+### 行情与信号修复
+
+- A 股市场统计增加腾讯备用源，检查覆盖率和收盘时点。复盘明确标注缺少的涨跌家数、涨跌停和成交额（#2798、#2797）。
+- 配置 `HITHINK_FINANCE_API_KEY` 可启用同花顺普通 A 股不复权日线备用源，默认排在腾讯之后，不覆盖已有其他来源日线。设置页将密钥归入数据源配置（#2804、#2882）。
+- 修正 605 和 689 开头股票的交易所路由、689 开头科创板存托凭证的涨跌幅限制、腾讯行情交易时段及成交量单位（#2840、#2841、#2792）。
+- 历史行情保留有效零值，缺失字段留空。日线均量非正时不计算量比，平盘和方向未知的交易日不计入下跌量，均线周期为零时忽略，缺少所有指定均线时提示数据不足（#2806、#2827、#2847、#2856、#2849）。
+- 20 日突破需要成交量证据。预警排除当天未完成的日线，ETF 轮动按交易日间隔检查疑似未复权跳价，尝试后续来源并保留异常日期和涨跌幅（#2819、#2756、#2691、#2815）。
+- 区分资金流取数失败、数据源未启用和市场覆盖限制。统一报告与信号的最终评分和操作建议，避免因市场不支持资金流而误降级（#2799、#2800、#2757）。
+- 新闻搜索区分无结果与请求失败，保留备用报价来源。无日期新闻不再标为当天热点。定时分析传递 Finnhub 密钥，相关日志隐藏密钥（#2820、#2801、#2843）。
+
+### 页面、推送与部署
+
+- Web 和桌面持仓页在切页或重启后恢复选中的账户与成本口径。若已切换账本、账户已归档或无法验证账本版本，页面会回到只读的“全部账户”。升级前请备份完整 SQLite 数据库，替换数据库文件前请先停止写入（#2838）。
+- 首页按时间倒序加载全部报告，可选择或清除日期筛选。问股页修正发送按钮被遮挡和同一时间写入的消息顺序，长会话支持回到底部。移除未使用的图标和动画依赖（#2821、#2807、#2817、#2871）。
+- 修复飞书卡片摘要及页脚中的 Markdown 特殊字符，改善深色模式下的邮件可读性，精简 PushPlus 卡片（#2870、#2814）。
+- 补充 Railway 使用已发布镜像和持久化卷的部署步骤，清理 README 推广入口和冗余素材（#2862、#2836、#2861）。
+- 发布前测试、镜像和桌面端构建使用同一提交，发布镜像前检查各平台附件。优化 CI 触发范围和测试分片，补齐 MCP、Windows 和商品行情离线测试（#2788、#2868、#2816、#2818、#2864）。
+
+## [3.36.0] - 2026-12-06
+
+### 发布亮点
+
+- feat: 切换至零 LiteLLM 依赖的原生 4 协议 HTTPX 传输引擎，新增 Azure、Cohere、Vertex AI 直连及跨模型工具调用回退。
+- feat: 新增原生澳股（`.AX`）支持并扩至七大市场；富途扩展沪深与美股，新增 IBKR 持仓同步/导入、企微智能机器人与 Server酱 Max。
+- feat: 升级多端原生报告卡片渲染（Email、飞书 2.0、Telegram、企微），支持大盘结构化复盘、多策略共识条、只读 MCP、`--doctor` 与官方文档站。
+- feat: 新增内部因子契约、5 套量化选股策略、回测 `v1.2` 夏普/回撤看板、ETF 多因子轮动及报告 180 日价格点位叠加图。
+- improve: 新增 `⌘K` 中文/拼音搜股、首页按日回看、`?stock=` 深链、桌面启动诊断与 macOS 一键安装；Agent 支持并行工具与结果后验闭环。
+- fix: 加固桌面本地会话 HMAC 鉴权与 SQLite WAL 原子备份，统一 Wilder RSI，修复多币种持仓汇率、未来除权分红与设置保存一致性。
+
+### 新功能
+
+- 新增原生澳股 `au`（显式 `.AX` 代码）：接入 Yahoo 行情、悉尼交易日历与澳洲提示语，覆盖自选股、图片识别、持仓（默认 `AUD`）、决策信号、大盘复盘（`both` 扩为七市场）及多市场复盘分享图，详见 `docs/asx_support.md`（#2652）。
+- 切换至原生 4 协议 HTTPX + SSE 传输引擎并移除 `litellm`/`openai`/`orjson` 依赖：原生支持 OpenAI Chat/Responses、Anthropic、Gemini，新增 Azure OpenAI/Foundry（支持 `api-key`、Entra Bearer 与可选 `DefaultAzureCredential`）、Cohere 及 Vertex AI（Gemini + Claude）；自定义 `Base URL` 中转站自动支持带斜杠模型 ID，既有 `.env`、`LLM_CHANNELS` 与 YAML 路由无缝兼容（#2622）。
+- 新增企业微信智能机器人长连接对话与推送（`WECOM_AIBOT_*`，默认关闭）：支持 `/analyze`、`/batch`、`/market`、`/ask`、`/chat`、`/research`、自选股增删查、报告主动回推与 Web 通知测试，超长回复逐片等待回执发送（#755）。
+- Server酱推送通道（复用 `SERVERCHAN3_SENDKEY`）新增 Server酱 Max（`scx-`）自动路由与格式校验，兼容既有 Server酱³（`sctp`）与 Turbo（`SCT`）。
+- 升级运行时多平台报告渲染（零配置开关）：Email 采用自适应金融研报卡片 HTML，飞书升级 Card JSON 2.0（分层折叠、信号配色与独立风险面板，自动降级 1.0），Telegram 升级原生 HTML，企业微信新增语义配色 Markdown，PushPlus 单封复用卡片 HTML，并统一其余渠道表格压平与安全分片。
+- 大盘复盘支持结构化输出（市场温度、分化诊断、风格轮动、催化消化与明日计划），A 股复盘优先展示具体题材涨跌榜并在超时或缺失时自动降级板块异动/行业参考（#1584）。
+- 多策略分析在 Web 报告区新增紧凑的多空共识摘要条，仅在存在有效多策略合成结果时展示多空分布、共识度与分歧提示（#2071）。
+- 新增内部因子契约（`v1.0`）与 5 套内置量化选股策略（双低、质量价值、蓝筹红利、低波质量、超跌反转），选股页支持因子交互筛选、指标拆解、候选晋升自选与批量分析漏斗，并补充 AlphaSift 伴生选股入口（#1902）。
+- 回测引擎默认升级至 `v1.2`（区分活跃多头与观望样本、同日并发信号等权复利、跳空低开止损按开盘成交，保留 `v1.1` 兼容），Web 回测看板新增夏普比率、最大回撤、胜率与盈亏比统计。
+- ETF 轮动新增多因子评分、反波动率配权及个券因子诊断与回测风险指标。
+- Web 工作台新增全局 `⌘K` / `Ctrl+K` 命令面板（支持中文名、别名、拼音缩写及市场标签搜股）、首页 `/?stock=CODE` 深链自动定位报告、首页历史按日期回看与下钻，以及报告策略区按需 180 日 K 线价格点位与量化区间中英双语叠加图。
+- Futu OpenD 数据源扩展至港股 + 沪深 A 股 + 美股，统一前复权日 K、实时行情、按市场时区时间戳与交易日历，美股实时按 `FUTU_PRIORITY` 排序并支持过期自动回退。
+- 新增 IBKR Flex 持仓同步与只读导入：`python -m src.brokers.ibkr.sync` 支持将成交与存取款幂等同步至持仓账本，`--portfolio ibkr` 支持只读拉取美/港/日正股持仓作为分析列表。
+- 新增可选跨资产外围上下文（`CROSS_ASSET_CONTEXT_ENABLED=true`，默认关闭），基于七市场股指代理、VIX、美债 10Y 与外汇生成确定性风险偏好摘要（#1910）；新增 A 股收盘情绪快照后端与历史趋势查询；新增可选多 Agent 条件多空证据辩论（`AGENT_DEBATE_ENABLED=true`）与决策前风控复核。
+- 下沉共享报告组装服务并新增可选只读 stdio MCP 服务（`python -m src.mcp_server`）；新增 `.agents/plugins/marketplace.json` 与 Codex/Claude 插件清单；新增 `python main.py --doctor` 离线脱敏体检；新增基于 Astro + Starlight 的中英文官方文档站（`apps/dsa-site/`）；桌面端新增中英双语启动诊断恢复页与 `scripts/install-macos.sh` 一键安装脚本。
+
+### 改进
+
+- Agent 支持单轮并行调用独立只读工具并对冷缓存日线做并发单飞去重（带协作式取消隔离）；问股 `tool_done` SSE 事件新增脱敏步骤短摘要并在思考面板展示（#2761）。
+- 回测自动非阻断联动策略观点与决策信号后验评估落库以激活 `AGENT_SKILL_AUTOWEIGHT`；单股流水线自动读取本地持仓并以低敏状态注入 Agent，复用同标的已捕获资讯避免重复检索（#2767）。
+- `feishu_sender` 与 `bot.platforms` 改为首次启用飞书时按需懒加载 `lark-oapi` 并为飞书 Stream 分配独立工作线程事件循环，消除未启用飞书时的 4~5 秒冷导入阻塞；对话标的匹配改用首字倒排桶将单条消息耗时由约 953ms 降至 1ms 以内，联想搜索与历史个股栏改用缓存与批量索引查询。
+- 刷新内置默认模型与渠道预设；设置页在无搜索词时默认启用「精简模式（核心项）」；补齐单/多 Agent 三语韧性、官网核心英文页、首次配置检查、内置策略名、问股/404 页、会话导出及 Token 用量调用类型（`screening`/`vision`/`agent_analysis`）的中英文文案；支持 UTF-16 自选股导入。
+- 后端运行时日志统一为简洁英文并接入 AST 门禁（#2601）；选股覆盖项改为隔离读取不再改写进程 `os.environ`；收敛单入口双架构原子发布流 `release.yml`，合并 CI 路径过滤、引入 `uv` 加速并重平衡离线测试三分片。
+
+### 修复
+
+- 修复 Agent 中途跨模型回退丢失工具调用配对、Vertex/多协议路由丢失 Anthropic 签名块、Gemini 同模型跨协议回退覆盖原始 `thought_signature` 及 Responses SSE 延迟关联拆段问题；精准门控 `reasoning_content`（为 DeepSeek/MiniMax 等推理端点保真并兜底空串，对官方 OpenAI/Azure/Google 兼容端点严格剥离防 400），并将连接与连接池超时上限收敛至 10s（#2776）。
+- Anthropic Claude 5+ 系列自动省略已弃用 `temperature` 并在遇到废弃参数报错时自动恢复重试（#2712）；MiniMax-M3.1-Flash 默认合并 `reasoning_effort=low` 避免隐藏推理耗尽输出。
+- 分析主链路（含重试与回退）、大盘复盘、选股排序与图片识图全链路即时落库 Token 用量；`ANTHROPIC_MAX_TOKENS` 在原生协议路由全链路生效，并在 `max_tokens` 截断时拦截残缺工具调用（#2699）；允许单块 ` ```json ` 围栏携带非 JSON 纯文本前言。
+- 修正 `shrink_pullback` 等内置策略市场状态与工具白名单，收敛空 `required_tools` 默认只读工具集；固化选股运行 `analysis_skills` 快照并在三处深析入口统一过滤与回退策略，按个股分析 `AGENT_GENERATION_BACKEND` 与可用凭据判定自动开启 Agent 且对齐 `AGENT_MODE=false` 下的设置保存校验（#2760）。
+- 统一 Web 设置页顶部「保存配置」与 `LLMChannelEditor` 渠道草稿保存链路，避免同时修改常规项与 AI 渠道时丢失草稿（#2779）；对齐 WebUI 配置展示、通知测试与进程环境变量优先级，区分定时调度与部分通知超时帮助文案（#2735）。
+- 补齐日/韩/台持仓默认币种（兼容既有旧 `CNY` 持仓卖出与公司行动）与非 CNY 账户汇率刷新、新鲜反向报价及历史快照汇率回填，消除 `1:1` 汇率假回撤（#2773）；统一持仓页红涨绿跌配色。
+- IBKR 账本同步改为按成交时刻排序并在同一写事务内做同日冲突检查、必填时间戳校验及 `source_uid` 去重；持仓账本与 CSV 导入拒绝非有限数值并正确剥离单列引号；盘中回测与观点评估改从当日收盘起算，历史信号回填按报告当日时区偏移换算 UTC。
+- 修复狙击点位解析误取末尾百分比、批次数、均线周期及指标前缀后目标价丢失的问题，补齐澳股 `AUD`/`A$` 图表识别，并清洗报告操作点位与仓位建议重复前缀。
+- 选股、告警与报告统一使用同一 Wilder RSI（桌面端内置 `fin_primitives` 并带 NumPy 回退）；`volume_spike` 修正为对比前 20 个已完成交易日；`analyze_pattern` 按形态前趋势区分锤子/上吊线与倒锤子/流星线。
+- 修复跨资产上下文在亚太与澳股市场恒定降级 `unknown` 的问题，并在基本面分红适配器适配东财/新浪/巨潮真实字段、按市场日保留已公告未来除权除息事件（#2771）。
+- 加固 Tushare、Baostock（串行会话与科创 689 路由）、Pytdx（沪市 ETF 与末日 K 线）、efinance（防空缓存污染）、yfinance（防 1 日截断与外股名称解析）、Finnhub（覆盖末日全天）及 Stooq（取前收盘算涨跌）；串行化 `py_mini_racer` V8 调用修复并发 `SIGTRAP` 崩溃（#2586）；非有限行情数值统一序列化为 `null`，A 股节假日正确过滤 `SH/SZ/BJ` 前缀代码。
+- 恢复默认每日分析、多市场复盘与各平台机器人命令的结构化 `ViewModel` 渲染（多市场仅去重已完整入卡表格，保留开高低与外币成交额），修复钉钉非 `@` 回复漏发、Telegram 11 个以上链接错乱、Pushover 超 1024 字符分段、自定义 Webhook 错误判定及问股发送冷却提示。
+- 大盘复盘接入阶段进度与实时说明广播，不再长期停留在 `processing (10%)`（#2731）；隔离调度器实例并在退出前排空 worker 队列以保留已完成结果；补齐 Docker 与双端桌面打包缺失的 `templates/` 目录及 `--doctor` 零可用模型判定。
+- 加固桌面端本地 `.env` 备份鉴权（每次启动轮换会话令牌并经 `/api/health` HMAC 挑战确认后端身份后写 `HttpOnly` Cookie，后端捕获至不可变内存态并拦截保留/非法键）、收紧外链 `http/https` 白名单与退出进程树清理（#2774）。
+- 桌面安装迁移与 Windows NSIS 更新将 `stock_analysis.db` 与 `-wal/-shm/-journal` 视为原子整体并通过 SQLite Online Backup API + `integrity_check` 防止串库覆盖，加固 macOS arm64 ad-hoc 签名校验。
+- 修复 Web 剪贴板复制竞态与 HTTP 回退、告警页逐规则 busy 隔离、首页日期回看并发删除/翻页/美股类别股归组、持仓/回测/报告切换/自动补全/认证/设置导入与共享 SSE 流的异步竞态；按上海日历计算首页 30/90 天窗口，净化 Jinja2 表格单元格，修正非中文浏览器默认回退语言为英文，以及单股超时槽位复用与 Agent 置信度中性校准。
+
+### 文档与维护
+
+- 确立“产品做减法、聚焦核心价值”的演进原则，补充轻量化 PR 真人核验与 AI 辅助贡献规范；仓库协作 skill 统一迁至 `.agents/skills/` 并保留 `.claude/skills/` 同步副本。
+- 同步简/繁/英 README、官网文档站与部署指南的原生 HTTPX 传输说明、7 大市场覆盖口径、Actions `x6ai` / `TICKPLUS_API_KEY` 配置说明、Windows 长路径排障、Star History 排名徽章与 AlphaSift / AlphaEvo 入口，下线 AIHubMix 与 README Anspire 推广展示。
+
+### 升级注意事项
+
+- 默认 LLM 传输已移除 `litellm`/`openai`/`orjson` 依赖并切换至原生 HTTPX 引擎，既有 `.env`、`LLM_CHANNELS`、`LITELLM_MODEL` 与 YAML 路由配置无需修改直接兼容（旧 `LLM_TRANSPORT_MODE` 变量已忽略）；AWS Bedrock / SageMaker 用户请通过 `LLM_CHANNELS=custom` OpenAI 兼容网关接入。
+- `MARKET_REVIEW_REGION=both` 现包含澳股 `au` 共七市场（`cn,hk,us,jp,kr,tw,au`），如需维持旧范围可显式配置市场列表；回测默认引擎升级为 `v1.2`（同日等权复利，与旧缓存自动隔离），如需旧逐笔复利口径可设置 `BACKTEST_ENGINE_VERSION=v1.1`。
+- 日股、韩股、台股新建持仓默认币种现为 `JPY`、`KRW`、`TWD`；历史已建旧 `CNY` 持仓在省略币种卖出或录入公司行动时自动兼容延续。
+- 升级前请备份配置和数据库；如需回滚，恢复 `v3.35.0` 桌面包或镜像，并恢复升级前的配置与数据库备份。发布 tag 保持不变。
+
+### 测试与维护
+
+- 补充原生 4 协议传输与故障转移、多端报告 ViewModel 渲染、桌面端 SQLite WAL 热备份与本地会话 HMAC 鉴权、开启管理员认证下的 Web 全链路冒烟、选股漏斗与量化回测、跨资产投票与未来除权分红及前端异步稳定性回归测试。
 
 ## [3.35.0] - 2026-11-16
 
@@ -2478,7 +2588,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
-[Unreleased]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.32.0...HEAD
+[Unreleased]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.37.0...HEAD
+[3.37.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.36.0...v3.37.0
+[3.36.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.35.0...v3.36.0
+[3.35.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.34.0...v3.35.0
+[3.34.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.33.0...v3.34.0
+[3.33.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.32.0...v3.33.0
 [3.32.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.31.0...v3.32.0
 [3.31.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.30.0...v3.31.0
 [3.30.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.29.0...v3.30.0
